@@ -1,0 +1,161 @@
+// 슈퍼 마리오 워 모바일 — 공통 코드(Z-Arcade 의 연결·QR·진동 코드를 가져와 줄임)
+"use strict";
+
+// 패드 비트 = 게임 안 smw_pad 의 버튼 번호(0 왼쪽 1 오른쪽 2 위 3 아래 4 A 5 B 6 X 7 시작)
+const PB = { LEFT: 0, RIGHT: 1, UP: 2, DOWN: 3, A: 4, B: 5, X: 6, START: 7 };
+const PLAYER_COLORS = ["#ff4d4d", "#3ddc5a", "#ffd23f", "#4c8dff"]; // 게임 속 팀 색(빨강·초록·노랑·파랑)
+
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 헷갈리는 0/O, 1/I/L 제외
+const PEER_PREFIX = "smwko-v1-";
+
+const $ = id => document.getElementById(id);
+
+const Vibe = {
+  KEY: "smwko.vibe",
+  supported: typeof navigator !== "undefined" && typeof navigator.vibrate === "function",
+  get() { try { return localStorage.getItem(this.KEY) === "1"; } catch { return false; } },
+  set(on) { try { localStorage.setItem(this.KEY, on ? "1" : "0"); } catch { /* 무시 */ } },
+  buzz(ms = 8) { if (this.supported && this.get()) { try { navigator.vibrate(ms); } catch { /* 무시 */ } } },
+};
+
+// 연결 설정: 처음 서로를 찾을 때만 PeerJS 공개 중개 서버, STUN 공개 서버, TURN 은 js/turn.js
+const STUN_SERVERS = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
+let iceCache = null;
+
+function normalizeIce(list) {
+  const out = [];
+  for (const s of Array.isArray(list) ? list : list ? [list] : []) {
+    if (!s || !s.urls) continue;
+    const urls = (Array.isArray(s.urls) ? s.urls : [s.urls])
+      .filter(u => typeof u === "string" && /^(stun|turns?):/i.test(u) && !/:53(\?|$)/.test(u));
+    if (!urls.length) continue;
+    const e = { urls };
+    if (s.username) e.username = String(s.username);
+    if (s.credential) e.credential = String(s.credential);
+    out.push(e);
+  }
+  return out;
+}
+
+async function turnServers() {
+  if (iceCache && iceCache.until > Date.now()) return iceCache.servers;
+  let servers = normalizeIce(window.SMW_TURN);
+  let fetched = true;
+  const url = window.SMW_TURN_URL;
+  if (url) {
+    fetched = false;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    try {
+      const r = await fetch(url, { signal: ctl.signal, cache: "no-store" });
+      if (r.ok) {
+        const j = await r.json();
+        servers = servers.concat(normalizeIce(j && j.iceServers !== undefined ? j.iceServers : j));
+        fetched = true;
+      }
+    } catch (e) { console.warn("TURN 설정을 받지 못함", e); }
+    clearTimeout(timer);
+  }
+  iceCache = { servers, until: Date.now() + (fetched ? 30 * 60e3 : 60e3) };
+  return servers;
+}
+
+async function peerOptions() {
+  const servers = await turnServers();
+  return { debug: 1, config: { iceServers: STUN_SERVERS.concat(servers), sdpSemantics: "unified-plan" } };
+}
+
+function randomCode(n = 4) {
+  const a = new Uint32Array(n);
+  crypto.getRandomValues(a);
+  let s = "";
+  for (let i = 0; i < n; i++) s += CODE_CHARS[a[i] % CODE_CHARS.length];
+  return s;
+}
+function randomId(n = 12) {
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return Array.from(a, b => b.toString(16).padStart(2, "0")).join("");
+}
+function normalizeCode(s) { return String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8); }
+function baseUrl() { return location.origin + location.pathname.replace(/[^/]*$/, ""); }
+function joinUrl(code) { return baseUrl() + "join.html#" + code; }
+
+function myId() {
+  let id = localStorage.getItem("smwko.cid");
+  if (!id) { id = randomId(); localStorage.setItem("smwko.cid", id); }
+  return id;
+}
+
+const WakeLock = {
+  lock: null,
+  async on() {
+    try { if ("wakeLock" in navigator && document.visibilityState === "visible") this.lock = await navigator.wakeLock.request("screen"); }
+    catch { /* 미지원·거부 시 무시 */ }
+  },
+  init() {
+    this.on();
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") this.on(); });
+  },
+};
+
+function fullscreenSupported() { return !!(document.fullscreenEnabled || document.webkitFullscreenEnabled); }
+function isFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+async function enterFullscreen() {
+  if (!fullscreenSupported() || isFullscreen()) return;
+  const el = document.documentElement;
+  try {
+    if (el.requestFullscreen) await el.requestFullscreen({ navigationUI: "hide" });
+    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+  } catch { /* 무시 */ }
+  try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock("landscape"); } catch { /* 무시 */ }
+}
+function toggleFullscreen() {
+  if (!isFullscreen()) return enterFullscreen();
+  if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+  else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+}
+
+function toast(msg, ms = 2200) {
+  let t = $("toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove("show"), ms);
+}
+
+function qrSvg(text, cell = 6) {
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  return qr.createSvgTag({ cellSize: cell, margin: 2, scalable: true });
+}
+
+// H.264 우선(휴대폰 하드웨어 인코더)
+function preferH264(sdp) {
+  try {
+    const lines = sdp.split("\r\n");
+    const mIdx = lines.findIndex(l => l.startsWith("m=video"));
+    if (mIdx < 0) return sdp;
+    const h264 = new Set();
+    for (const l of lines) { const m = l.match(/^a=rtpmap:(\d+) H264\/90000/i); if (m) h264.add(m[1]); }
+    if (!h264.size) return sdp;
+    const parts = lines[mIdx].split(" ");
+    const pts = parts.slice(3);
+    lines[mIdx] = parts.slice(0, 3).concat(pts.filter(p => h264.has(p)), pts.filter(p => !h264.has(p))).join(" ");
+    return lines.join("\r\n");
+  } catch { return sdp; }
+}
+
+// 소리를 영상과 다른 스트림으로 표시(받는 쪽이 립싱크용으로 영상을 붙잡아 두지 않게)
+function splitAvSync(sdp) {
+  try {
+    const parts = sdp.split(/\r\n(?=m=)/);
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i].startsWith("m=audio")) continue;
+      parts[i] = parts[i].replace(/^a=msid:\S+ /gm, "a=msid:smwko-sound ").replace(/^(a=ssrc:\d+ msid:)\S+ /gm, "$1smwko-sound ");
+    }
+    return parts.join("\r\n");
+  } catch { return sdp; }
+}
