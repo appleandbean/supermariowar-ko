@@ -59,7 +59,7 @@ const Game = {
     canvas.addEventListener("contextmenu", e => e.preventDefault());
     window.Module = {
       canvas,
-      locateFile: f => "game/" + f,
+      locateFile: f => "game/" + f + (f.endsWith(".data") ? "" : "?v=" + GAME_BUILD),  // 데이터(50MB)는 바뀔 때만 이름표를 바꾼다
       print: t => console.log(t),
       printErr: t => console.warn(t),
       setStatus: t => {
@@ -86,7 +86,7 @@ const Game = {
     };
     window.addEventListener("error", e => { if (!Game.ready && onError) onError("게임을 켜지 못했어요: " + (e.message || e)); });
     const sc = document.createElement("script");
-    sc.src = "game/smw.js";
+    sc.src = "game/smw.js?v=" + GAME_BUILD;
     sc.onerror = () => { if (onError) onError("게임 파일을 찾지 못했어요(game/smw.js)."); };
     document.body.appendChild(sc);
   },

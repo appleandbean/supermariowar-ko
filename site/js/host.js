@@ -203,6 +203,7 @@ function onGuestMessage(g, msg) {
     case "hello": {
       g.cid = String(msg.cid || randomId()).slice(0, 40);
       g.name = String(msg.name || "친구").slice(0, 12);
+      if ((msg.ver | 0) > APP_BUILD) toast(`${g.name} 님 휴대폰이 더 새 버전이에요. 이 휴대폰 페이지를 새로고침해 주세요`, 6000);
       // 같은 휴대폰이 다시 들어왔으면 예전 연결을 정리한다
       for (let i = 1; i < 4; i++) {
         const o = S.slots[i];
@@ -214,11 +215,11 @@ function onGuestMessage(g, msg) {
         S.slots[slot] = g; g.slot = slot;
         S.reserved.delete(g.cid);
         setHuman(slot);
-        send(g, { t: "seat", slot });
+        send(g, { t: "seat", slot, ver: APP_BUILD });
         toast(`${g.name} 님이 ${slot + 1}P로 들어왔어요`);
       } else if (S.spectators.size < MAX_SPECTATORS) {
         S.spectators.set(g.conn.peer, g);
-        send(g, { t: "seat", slot: -1 });
+        send(g, { t: "seat", slot: -1, ver: APP_BUILD });
         toast(`${g.name} 님이 관전으로 들어왔어요`);
       } else {
         send(g, { t: "full" });
@@ -301,6 +302,7 @@ document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click
 $("startBtn").addEventListener("click", () => {
   $("startSheet").classList.add("hidden");
   enterFullscreen();
+  FullscreenKeeper.init();
   WakeLock.init();
   // 소리 허용을 위해 사용자 동작 안에서 빈 소리를 한 번 낸다
   try { const c = new (window.AudioContext || window.webkitAudioContext)(); c.resume(); setTimeout(() => c.close(), 500); } catch { /* 무시 */ }
@@ -341,3 +343,4 @@ pushRoster();
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && allGuests().length) console.warn("방장 화면이 가려지면 모두의 게임이 멈춥니다");
 });
+$("verText").textContent = APP_VERSION_TEXT;

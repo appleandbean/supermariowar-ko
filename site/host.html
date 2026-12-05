@@ -5,7 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="theme-color" content="#0b0d1f">
 <title>슈퍼 마리오 워 — 방장</title>
-<link rel="stylesheet" href="css/app.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="마리오 워">
+<link rel="stylesheet" href="css/app.css?v=3">
 </head>
 <body class="playing">
 <div id="app" class="play">
@@ -49,6 +55,7 @@
     <label class="switch-row">진동 <input type="checkbox" id="vibeChk"></label>
     <p class="hint small">🎮 블루투스 게임패드: 휴대폰 블루투스 설정에서 패드를 연결한 뒤 이 화면에서 아무 버튼이나 누르세요. 터치 버튼이 접히고 화면이 커집니다(상단 🎮로 다시 펼침).<br>아래 버튼=점프·확인, 왼쪽 버튼·어깨=달리기·취소, 위·오른쪽 버튼=아이템, Start=시작·일시정지, 십자키·왼쪽 스틱=이동</p>
     <p class="hint small">조작: 십자키 이동 · 점프(메뉴에서는 확인) · 달리기(취소, 아이템 던지기) · 아이템 사용 · 시작(일시정지).<br>위쪽 십자키도 점프입니다.</p>
+    <p class="hint small">버전 <span id="verText"></span><br>주소창 없이 하려면: 브라우저 메뉴의 '홈 화면에 추가'로 아이콘을 만든 뒤 그 아이콘으로 여세요.</p>
     <button class="btn warn" type="button" id="leaveBtn">방 닫고 나가기</button>
     <button class="btn" type="button" data-close>닫기</button>
   </div>
@@ -56,10 +63,10 @@
 
 <script src="vendor/peerjs.min.js"></script>
 <script src="vendor/qrcode.js"></script>
-<script src="js/turn.js"></script>
-<script src="js/common.js"></script>
-<script src="js/game.js"></script>
-<script src="js/pad.js"></script>
-<script src="js/host.js"></script>
+<script src="js/turn.js?v=3"></script>
+<script src="js/common.js?v=3"></script>
+<script src="js/game.js?v=3"></script>
+<script src="js/pad.js?v=3"></script>
+<script src="js/host.js?v=3"></script>
 </body>
 </html>

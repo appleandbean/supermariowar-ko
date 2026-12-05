@@ -5,6 +5,12 @@
 const PB = { LEFT: 0, RIGHT: 1, UP: 2, DOWN: 3, A: 4, B: 5, X: 6, START: 7 };
 const PLAYER_COLORS = ["#ff4d4d", "#3ddc5a", "#ffd23f", "#4c8dff"]; // 게임 속 팀 색(빨강·초록·노랑·파랑)
 
+// 페이지 버전(정수, 올릴 때마다 1씩). 방장과 참가자가 다르면 참가자가 알아서 새로 불러온다.
+const APP_BUILD = 3;
+const APP_VERSION_TEXT = "2026-12-06 #" + APP_BUILD + " (각자 실행)";
+// 게임 파일(smw.js·smw.wasm) 버전: 다시 빌드하면 바꾼다(휴대폰에 남은 옛 파일을 쓰지 않게)
+const GAME_BUILD = "ls2";
+
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 헷갈리는 0/O, 1/I/L 제외
 const PEER_PREFIX = "smwko-v1-";
 
@@ -118,10 +124,41 @@ async function enterFullscreen() {
   try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock("landscape"); } catch { /* 무시 */ }
 }
 function toggleFullscreen() {
-  if (!isFullscreen()) return enterFullscreen();
+  if (!isFullscreen()) { FullscreenKeeper.userLeft = false; return enterFullscreen(); }
+  FullscreenKeeper.userLeft = true;   // 직접 끈 경우에는 다시 켜지 않는다
   if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
   else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
 }
+// 홈 화면에 추가해서 연 경우(주소창이 원래 없음)
+function isStandalone() {
+  try { return matchMedia("(display-mode: fullscreen)").matches || matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; }
+  catch { return false; }
+}
+
+// 게임 중 전체 화면 유지: 브라우저는 '화면을 만진 순간'에만 전체 화면을 허락한다(게임패드 버튼은 해당 안 됨).
+// → 전체 화면이 아니면 게임 화면을 만질 때 다시 켜고, 패드만 쓰는 사람을 위해 화면 위에 안내 단추를 띄운다.
+const FullscreenKeeper = {
+  userLeft: false,
+  init() {
+    if (!fullscreenSupported() || isStandalone() || this.btn) return;
+    const btn = this.btn = document.createElement("button");
+    btn.type = "button"; btn.id = "fsHint"; btn.className = "fs-hint hidden";
+    btn.textContent = "⛶ 여기를 눌러 전체 화면(주소창 숨기기)";
+    btn.addEventListener("click", () => { this.userLeft = false; enterFullscreen(); });
+    document.body.appendChild(btn);
+    const playing = () => document.body.classList.contains("playing") && !document.querySelector(".sheet:not(.hidden)");
+    const update = () => btn.classList.toggle("hidden", isFullscreen() || this.userLeft || !playing());
+    document.addEventListener("fullscreenchange", update);
+    document.addEventListener("webkitfullscreenchange", update);
+    window.addEventListener("pointerup", e => {
+      if (this.userLeft || isFullscreen() || !playing()) return;
+      if (e.target.closest && e.target.closest(".tb, .sheet, #fsHint")) return;
+      enterFullscreen();
+    }, true);
+    setInterval(update, 1000);
+    update();
+  },
+};
 
 function toast(msg, ms = 2200) {
   let t = $("toast");

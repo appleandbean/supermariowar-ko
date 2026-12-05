@@ -5,7 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="theme-color" content="#0b0d1f">
 <title>슈퍼 마리오 워 — 참가</title>
-<link rel="stylesheet" href="css/app.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="마리오 워">
+<link rel="stylesheet" href="css/app.css?v=3">
 </head>
 <body>
 <div class="page" id="entry">
@@ -42,16 +48,17 @@
     <p class="hint small">조작: 십자키 이동 · 점프(메뉴에서는 확인) · 달리기(취소, 아이템 던지기) · 아이템 사용 · 시작(일시정지).</p>
     <p class="hint small">메뉴 조작은 방장(1P)이 합니다. 화면이 방장과 다르게 보이면 아래 버튼을 누르세요.</p>
     <button class="btn" type="button" id="resyncBtn">방장 화면에 다시 맞추기</button>
+    <p class="hint small">버전 <span id="verText"></span><br>주소창 없이 하려면: 브라우저 메뉴의 '홈 화면에 추가'로 아이콘을 만든 뒤 그 아이콘으로 여세요.</p>
     <button class="btn warn" type="button" id="leaveBtn">나가기</button>
     <button class="btn" type="button" data-close>닫기</button>
   </div>
 </div>
 
 <script src="vendor/peerjs.min.js"></script>
-<script src="js/turn.js"></script>
-<script src="js/common.js"></script>
-<script src="js/game.js"></script>
-<script src="js/pad.js"></script>
-<script src="js/join.js"></script>
+<script src="js/turn.js?v=3"></script>
+<script src="js/common.js?v=3"></script>
+<script src="js/game.js?v=3"></script>
+<script src="js/pad.js?v=3"></script>
+<script src="js/join.js?v=3"></script>
 </body>
 </html>

@@ -21,6 +21,7 @@ function start(code, name, auto = false) {
   $("app").classList.remove("hidden");
   document.body.classList.add("playing");
   if (!auto) enterFullscreen();
+  FullscreenKeeper.init();
   WakeLock.init();
   connect();
   loadGame();
@@ -42,6 +43,29 @@ function sendReady() {
   J.queue = []; J.qh = 0; J.cmds.clear(); J.hashes.clear();
   J.asked = Date.now();
   try { J.conn.send({ t: "ready", have: Game.started ? Game.frame : 0, seed: Game.started ? Game.seed : 0 }); } catch { /* 무시 */ }
+}
+
+// 방장과 페이지 버전이 다르면 기록 형식이 달라 같이 할 수 없다.
+// 이 휴대폰이 옛 버전이면 캐시를 피하는 주소로 새로 불러와 같은 방에 다시 들어가고, 방장이 옛 버전이면 안내한다.
+function checkVersion(hostBuild) {
+  if (hostBuild === APP_BUILD) { try { sessionStorage.removeItem("smwko.verReload"); } catch { /* 무시 */ } return true; }
+  J.leaving = true;
+  try { J.peer && J.peer.destroy(); } catch { /* 무시 */ }
+  if (hostBuild > APP_BUILD) {
+    let tried = false;
+    try { tried = sessionStorage.getItem("smwko.verReload") === String(hostBuild); } catch { /* 무시 */ }
+    if (!tried) {
+      showLoading("방장이 새 버전이에요. 새 버전으로 다시 불러오는 중…");
+      try { sessionStorage.setItem("smwko.verReload", String(hostBuild)); sessionStorage.setItem(AUTO_KEY, J.code); } catch { /* 무시 */ }
+      const q = new URLSearchParams(location.search); q.set("r", Date.now().toString(36));
+      setTimeout(() => location.replace(location.pathname + "?" + q + "#" + J.code), 600);
+    } else {
+      showLoading("방장과 페이지 버전이 달라요. 몇 분 뒤 이 페이지를 새로고침해 주세요(새 버전이 퍼지는 중).");
+    }
+  } else {
+    showLoading("방장 휴대폰이 옛 버전이에요. 방장이 페이지를 새로고침한 뒤 다시 들어와 주세요.");
+  }
+  return false;
 }
 
 // 처음부터 다시 맞추기: 페이지를 새로 불러와 같은 방에 자동으로 다시 들어간다
@@ -179,7 +203,7 @@ async function connect() {
       if (!mine() || J.conn !== conn) { try { conn.close(); } catch { /* 무시 */ } return; }
       J.lastPong = Date.now();
       setNet("연결됨", "ok");
-      conn.send({ t: "hello", cid: myId(), name: J.name });
+      conn.send({ t: "hello", cid: myId(), name: J.name, ver: APP_BUILD });
       sendInput();
       setTimeout(() => routeLabel(conn).then(r => { J.route = r; }), 1500);
       // 재시도 간격은 연결이 한동안 유지된 뒤에만 처음으로 되돌린다(입장 직후 끊김이 반복될 때 빠르게 되풀이하지 않게)
@@ -253,6 +277,7 @@ function onHostMessage(msg) {
   if (msg.t === "ls") return onLs(msg);
   if (msg.t === "fr") return onFrames(msg);
   if (msg.t === "seat") {
+    if (!checkVersion(msg.ver | 0)) return;
     J.seat = msg.slot;
     if (Game.ready) { showLoading("방장 게임에 맞추는 중…"); sendReady(); }
     else showLoading("게임 파일 받는 중…");
@@ -339,3 +364,4 @@ $("joinForm").addEventListener("submit", e => {
   try { auto = sessionStorage.getItem(AUTO_KEY); sessionStorage.removeItem(AUTO_KEY); } catch { /* 무시 */ }
   if (auto && preset === auto && $("nameInput").value) start(auto, $("nameInput").value.trim().slice(0, 12), true);
 })();
+$("verText").textContent = APP_VERSION_TEXT;
