@@ -1,227 +1,108 @@
-// 방장 화면: 슈퍼 마리오 워(웹어셈블리)를 이 휴대폰에서 돌리고, 방을 열어 친구 화면에 영상·소리를 보내며
-// 친구 터치 입력을 2P~4P로 넣는다. (구조는 Z-Arcade 방장 화면을 따름)
+// 방장 화면: 방을 열고, 이 휴대폰에서 게임을 돌리며 프레임마다 모든 플레이어의 버튼 입력을 친구들에게 보낸다.
+// 친구 휴대폰도 같은 게임을 직접 돌리며 이 기록대로 진행한다(각자 실행). 영상은 보내지 않는다.
 "use strict";
 
-// ───────── 0. 게임 소리를 친구에게도 보내기 위한 가로채기(게임이 소리를 만들기 전에 설치) ─────────
-const AudioTap = (() => {
-  const nodes = new Map(); // AudioContext → { tap, hostGain }
-  const ctxs = new Set();
-  let latest = null, hostMuted = false;
-  const origConnect = AudioNode.prototype.connect;
-  const origDisconnect = AudioNode.prototype.disconnect;
-  const isDest = d => typeof AudioDestinationNode !== "undefined" && d instanceof AudioDestinationNode;
-  function get(ctx) {
-    let n = nodes.get(ctx);
-    if (!n && typeof ctx.createMediaStreamDestination === "function") {
-      const hostGain = ctx.createGain();
-      hostGain.gain.value = hostMuted ? 0 : 1;
-      origConnect.call(hostGain, ctx.destination);
-      n = { tap: ctx.createMediaStreamDestination(), hostGain };
-      nodes.set(ctx, n);
-      ctxs.add(ctx);
-    }
-    return n;
-  }
-  AudioNode.prototype.connect = function (dest, ...rest) {
-    if (isDest(dest) && this !== (nodes.get(dest.context) || {}).hostGain) {
-      const n = get(dest.context);
-      if (n) {
-        latest = n;
-        try { origConnect.call(this, n.tap, ...rest); } catch { /* 무시 */ }
-        origConnect.call(this, n.hostGain, ...rest);
-        return dest;
-      }
-    }
-    return origConnect.call(this, dest, ...rest);
-  };
-  AudioNode.prototype.disconnect = function (dest, ...rest) {
-    if (isDest(dest)) {
-      const n = nodes.get(dest.context);
-      if (n && this !== n.hostGain) {
-        try { origDisconnect.call(this, n.tap); } catch { /* 무시 */ }
-        try { origDisconnect.call(this, n.hostGain); } catch { /* 무시 */ }
-        return;
-      }
-    }
-    return origDisconnect.call(this, dest, ...rest);
-  };
-  // 휴대폰은 사용자가 화면을 만질 때만 소리를 켤 수 있으므로, 만질 때마다 멈춘 소리를 다시 켠다
-  const resume = () => { for (const c of ctxs) if (c.state === "suspended") c.resume().catch(() => {}); };
-  ["pointerdown", "touchend", "keydown"].forEach(ev => window.addEventListener(ev, resume, { capture: true, passive: true }));
-  return {
-    track() { const t = latest && latest.tap.stream.getAudioTracks()[0]; return t && t.readyState === "live" ? t : null; },
-    setHostMuted(m) { hostMuted = m; for (const n of nodes.values()) n.hostGain.gain.value = m ? 0 : 1; },
-    resume,
-  };
-})();
-
 // ───────── 1. 상태 ─────────
-const QUALITY = {
-  low: { bitrate: 500_000, fps: 30, scale: 2 },
-  mid: { bitrate: 1_200_000, fps: 60, scale: 1 },
-  high: { bitrate: 2_500_000, fps: 60, scale: 1 },
-};
 const S = {
-  ready: false,       // 게임 준비 끝
   peer: null, code: null,
   slots: [{ host: true, name: "방장" }, null, null, null],
-  masks: [0, 0, 0, 0],
+  masks: [0, 0, 0, 0],      // 친구들의 지금 버튼(다음 프레임에 들어감)
+  latch: [0, 0, 0, 0],      // 지난 프레임 이후 한 번이라도 눌린 버튼(프레임 사이의 짧은 탭도 한 프레임은 들어가게)
   autoNone: [false, false, false, false],
   spectators: new Map(),
-  reserved: new Map(), // cid → { slot, until } 잠깐 끊긴 친구 자리 맡아 두기
-  stream: null, audioTrack: null,
-  quality: localStorage.getItem("smwko.quality") || "mid",
+  reserved: new Map(),      // cid → { slot, until } 잠깐 끊긴 친구 자리 맡아 두기
+  cmdQueue: [],             // 다음 프레임 앞에 넣을 자리 설정 [slot, control]
+  log: [],                  // 프레임별 입력(packMasks)
+  cmds: [],                 // [frame, slot, control] — 모든 휴대폰이 같은 프레임에 같은 설정을 넣는다
+  hashes: [],               // hashes[k] = (k+1)*HASH_EVERY 프레임을 마친 뒤의 상태 요약
   muted: localStorage.getItem("smwko.hostMuted") === "1",
 };
 const MAX_SPECTATORS = 3;
 const INPUT_TIMEOUT = 1200;
+let hostPadMask = 0, hostLatch = 0;
 
-// ───────── 2. 게임 불러오기 ─────────
-function loadGame() {
-  const canvas = $("canvas");
-  canvas.addEventListener("contextmenu", e => e.preventDefault());
-  window.Module = {
-    canvas,
-    locateFile: f => "game/" + f,
-    print: t => console.log(t),
-    printErr: t => console.warn(t),
-    setStatus: t => {
-      if (S.ready) return;
-      const m = /\((\d+)\/(\d+)\)/.exec(t || "");
-      $("loading").textContent = m ? `게임 파일 받는 중… ${Math.floor(m[1] / m[2] * 100)}%` : (t ? "게임 준비 중…" : "");
-    },
-    // 게임 설정(%APPDATA% 대신 /libsdl)을 브라우저 저장소(IndexedDB)에 보관: 시작 전에 불러오고, 10초마다 저장
-    preRun: [() => {
-      try {
-        const FS = Module.FS, IDBFS = Module.IDBFS || (FS.filesystems && FS.filesystems.IDBFS);
-        if (!FS || !IDBFS) return;
-        try { FS.mkdir("/libsdl"); } catch { /* 이미 있음 */ }
-        FS.mount(IDBFS, {}, "/libsdl");
-        Module.addRunDependency("smwko-save");
-        FS.syncfs(true, () => Module.removeRunDependency("smwko-save"));
-        let busy = false;
-        const save = () => { if (busy) return; busy = true; FS.syncfs(false, () => { busy = false; }); };
-        setInterval(save, 10000);
-        document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
-      } catch (e) { console.warn("설정 보관 준비 실패", e); }
-    }],
-    onRuntimeInitialized: () => {
-      S.ready = true;
-      $("loading").classList.add("hidden");
-      for (let i = 1; i < 4; i++) { if (S.slots[i]) setHuman(i); else S.autoNone[i] = true; }
-      setInterval(tidySeats, 1000);
-      // 창이 640×480으로 만들어지면 화면 맞춤(CSS 크기)을 다시 건다
-      const cv = $("canvas");
-      const unboot = setInterval(() => { if (cv.width >= 640 && cv.height >= 480) { cv.classList.remove("boot"); clearInterval(unboot); } }, 100);
-      startCapture();
-      for (const g of allGuests()) ensureCall(g);
-    },
-  };
-  window.addEventListener("error", e => {
-    if (!S.ready) $("loading").textContent = "게임을 켜지 못했어요: " + (e.message || e);
-  });
-  const sc = document.createElement("script");
-  sc.src = "game/smw.js";
-  sc.onerror = () => { $("loading").textContent = "게임 파일을 찾지 못했어요(game/smw.js)."; };
-  document.body.appendChild(sc);
+// ───────── 2. 게임 진행(원작 속도 1000/16 = 62.5프레임/초) ─────────
+function startGame() {
+  const seed = crypto.getRandomValues(new Uint32Array(1))[0];
+  Game.start(seed);
+  $("loading").classList.add("hidden");
+  for (let i = 1; i < 4; i++) { if (S.slots[i]) setHuman(i); else S.autoNone[i] = true; }
+  setInterval(tidySeats, 1000);
+  for (const g of allGuests()) if (g.wantSync) syncGuest(g, g.wantSync.have, g.wantSync.seed);
+  requestAnimationFrame(hostLoop);
 }
 
-// 입력: 바뀐 버튼만 게임에 알린다(누름·뗌)
-function applyMask(slot, m) {
-  if (!S.ready || !window.Module || !Module._smw_pad) { S.masks[slot] = 0; return; }
-  const prev = S.masks[slot];
-  const diff = prev ^ m;
-  if (!diff) return;
-  S.masks[slot] = m;
-  for (let b = 0; b < 8; b++) if (diff & (1 << b)) Module._smw_pad(slot, b, (m >> b) & 1);
+let last = 0, acc = 0;
+function hostLoop(now) {
+  requestAnimationFrame(hostLoop);
+  if (!last) last = now - 16;
+  acc += now - last;
+  last = now;
+  if (acc > 16 * 6) acc = 16 * 6;  // 화면이 멈췄다 돌아온 경우 따라잡기 상한
+  if (acc < 16) return;
+  const f0 = Game.frame, ms = [], cs = [], hs = [];
+  while (acc >= 16) {
+    acc -= 16;
+    const f = Game.frame;
+    while (S.cmdQueue.length) {
+      const [slot, ctl] = S.cmdQueue.shift();
+      Game.setPlayer(slot, ctl);
+      const c = [f, slot, ctl];
+      S.cmds.push(c); cs.push(c);
+    }
+    const m = packMasks([hostPadMask | hostLatch, S.masks[1] | S.latch[1], S.masks[2] | S.latch[2], S.masks[3] | S.latch[3]]);
+    hostLatch = 0; S.latch = [0, 0, 0, 0];
+    S.log.push(m); ms.push(m);
+    Game.step(m, acc < 16);
+    if (Game.frame % HASH_EVERY === 0) {
+      const h = Game.hash();
+      S.hashes[Game.frame / HASH_EVERY - 1] = h;
+      hs.push([Game.frame, h]);
+    }
+  }
+  const msg = { t: "fr", f: f0, m: ms };
+  if (cs.length) msg.c = cs;
+  if (hs.length) msg.h = hs;
+  for (const g of allGuests()) if (g.synced) send(g, msg);
+}
+
+// 친구가 준비되면(게임 파일을 다 받음) 시드와 지금까지의 기록을 보낸다. 친구 휴대폰은 이를 빠르게 다시 돌려 따라온다.
+// 다시 연결된 친구는 이미 돌린 데까지(have)는 건너뛴다.
+function syncGuest(g, have, seed) {
+  if (!Game.started) { g.wantSync = { have, seed }; return; }
+  g.wantSync = null;
+  if (seed !== Game.seed || have > S.log.length) have = 0;  // 다른 판(방장이 새로 켬)이면 처음부터
+  send(g, { t: "ls", seed: Game.seed, from: have });
+  for (let f = have; f < S.log.length; f += CHUNK) {
+    const n = Math.min(CHUNK, S.log.length - f);
+    const msg = { t: "fr", f, m: S.log.slice(f, f + n) };
+    const cs = S.cmds.filter(c => c[0] >= f && c[0] < f + n);
+    if (cs.length) msg.c = cs;
+    const hs = [];
+    for (let k = Math.ceil((f + 1) / HASH_EVERY); k * HASH_EVERY <= f + n; k++) if (S.hashes[k - 1] !== undefined) hs.push([k * HASH_EVERY, S.hashes[k - 1]]);
+    if (hs.length) msg.h = hs;
+    send(g, msg);
+  }
+  g.synced = true;
 }
 
 function setHuman(slot) {
   S.autoNone[slot] = false;
-  try { if (S.ready && Module._smw_get_player(slot) !== 1) Module._smw_set_player(slot, 1); } catch { /* 무시 */ }
+  if (Game.started && Game.getPlayer(slot) !== 1) S.cmdQueue.push([slot, 1]);
 }
 
 // 친구가 없는 자리가 '사람'으로 남아 있으면(원작 기본값은 2P도 사람) 아무도 조작할 수 없어 팀 선택에서 막힌다.
 // 방장 혼자 켰을 때와 친구가 완전히 나갔을 때만 '없음'으로 바꾼다(경기 중이면 메뉴로 돌아온 뒤). 봇·직접 바꾼 값은 건드리지 않는다.
+// 바꾸는 것은 모두 기록(cmdQueue)을 거쳐 친구 휴대폰에서도 같은 프레임에 일어난다.
 function tidySeats() {
-  if (!S.ready || !Module._smw_in_game || Module._smw_in_game()) return;
+  if (!Game.started || Game.inGame() || S.cmdQueue.length) return;
   for (let i = 1; i < 4; i++) {
-    // 경기 중에 들어온 친구: 메뉴로 돌아오면 그 자리를 '사람'으로
-    if (S.slots[i]) { try { if (Module._smw_get_player(i) !== 1) Module._smw_set_player(i, 1); } catch { /* 무시 */ } continue; }
+    if (S.slots[i]) { if (Game.getPlayer(i) !== 1) S.cmdQueue.push([i, 1]); continue; }
     if (!S.autoNone[i]) continue;
-    S.autoNone[i] = false;
-    try { if (Module._smw_get_player(i) === 1) Module._smw_set_player(i, 0); } catch { /* 무시 */ }
+    // 게임은 메인 메뉴에서만 바꿔 주므로, '없음'이 된 것을 확인할 때까지 다시 시도한다
+    if (Game.getPlayer(i) === 1) S.cmdQueue.push([i, 0]);
+    else S.autoNone[i] = false;
   }
-}
-
-// ───────── 3. 화면·소리 송출 ─────────
-function startCapture() {
-  const canvas = $("canvas");
-  try { S.stream = canvas.captureStream(60); } catch (e) { console.warn("화면 캡처 불가", e); S.stream = null; }
-  const vt = S.stream && S.stream.getVideoTracks()[0];
-  if (vt && "contentHint" in vt) vt.contentHint = "motion";
-  // 소리는 게임이 처음 소리를 낼 때 생긴다 → 생기면 친구들에게 다시 걸어 소리를 붙인다
-  setInterval(() => {
-    const at = AudioTap.track();
-    if (at && at !== S.audioTrack) {
-      S.audioTrack = at;
-      for (const g of allGuests()) ensureCall(g, true);
-    }
-  }, 1000);
-}
-
-function outgoingStream() {
-  const ms = new MediaStream();
-  const vt = S.stream && S.stream.getVideoTracks()[0];
-  if (vt) ms.addTrack(vt);
-  if (S.audioTrack) ms.addTrack(S.audioTrack);
-  return ms;
-}
-
-async function tuneSender(call) {
-  const pc = call.peerConnection;
-  if (!pc) return;
-  const q = QUALITY[S.quality] || QUALITY.mid;
-  for (const sender of pc.getSenders()) {
-    if (!sender.track || sender.track.kind !== "video") continue;
-    try {
-      const p = sender.getParameters();
-      if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-      p.encodings[0].maxBitrate = q.bitrate;
-      p.encodings[0].maxFramerate = q.fps;
-      p.encodings[0].scaleResolutionDownBy = q.scale;
-      p.degradationPreference = "maintain-framerate";
-      await sender.setParameters(p);
-    } catch (e) { console.warn("송출 설정 실패", e); }
-  }
-}
-
-function ensureCall(g, force = false) {
-  if (!S.ready || !S.stream || !g.conn || !g.connected || g.gone) return;
-  if (g.call && !force && g.call.open) return;
-  if (g.call) { const old = g.call; g.call = null; try { old.close(); } catch { /* 무시 */ } }
-  const call = S.peer.call(g.conn.peer, outgoingStream(), { sdpTransform: sdp => splitAvSync(preferH264(sdp)), metadata: { kind: "screen" } });
-  if (!call) return;
-  g.call = call;
-  const t0 = performance.now();
-  const watch = setInterval(() => {
-    const st = call.peerConnection && call.peerConnection.connectionState;
-    if (st === "connected") { clearInterval(watch); g.callRetry = 0; tuneSender(call); return; }
-    // 휴대폰 데이터망은 중계 경로를 찾는 데 오래 걸린다 → 40초까지 기다린다
-    if (g.gone || g.call !== call || st === "failed" || st === "closed" || performance.now() - t0 > 40000) {
-      clearInterval(watch);
-      if (g.call === call && st !== "connected") { g.call = null; try { call.close(); } catch { /* 무시 */ } recallLater(g); }
-    }
-  }, 300);
-  call.on("close", () => { if (g.call === call) { g.call = null; recallLater(g); } });
-  call.on("error", e => console.warn("화면 송출 오류", e));
-}
-
-// 화면 통화가 실패·종료되면 조작 연결이 살아 있는 동안 잠시 뒤 다시 건다(간격은 점점 늘림)
-function recallLater(g) {
-  if (g.gone || !g.connected || g.recallTimer) return;
-  const wait = Math.min(3000 * Math.pow(1.6, g.callRetry = (g.callRetry || 0) + 1), 20000);
-  g.recallTimer = setTimeout(() => { g.recallTimer = 0; if (!g.gone && g.connected && !(g.call && g.call.open)) ensureCall(g, true); }, wait);
 }
 
 // ───────── 4. 방(P2P) ─────────
@@ -295,7 +176,7 @@ function openRoom() {
 }
 
 function onGuestConnection(conn) {
-  const g = { conn, call: null, name: "친구", cid: null, connected: false, gone: false, slot: -1, lastIn: 0 };
+  const g = { conn, name: "친구", cid: null, connected: false, gone: false, slot: -1, lastIn: 0, synced: false, wantSync: null };
   conn.on("open", () => { g.connected = true; });
   // 휴대폰 데이터망은 연결에 시간이 걸린다(참가자는 40초까지 기다림)
   setTimeout(() => { if (!g.cid && !g.gone) { try { conn.close(); } catch { /* 무시 */ } onGuestGone(g); } }, 45000);
@@ -327,6 +208,7 @@ function onGuestMessage(g, msg) {
         const o = S.slots[i];
         if (o && o !== g && o.cid === g.cid) { o.replaced = true; try { o.conn.close(); } catch { /* 무시 */ } clearSlot(i); }
       }
+      for (const [k, o] of S.spectators) if (o !== g && o.cid === g.cid) { o.replaced = true; S.spectators.delete(k); try { o.conn.close(); } catch { /* 무시 */ } }
       const slot = seatFor(g.cid);
       if (slot > 0) {
         S.slots[slot] = g; g.slot = slot;
@@ -344,23 +226,25 @@ function onGuestMessage(g, msg) {
         return;
       }
       pushRoster();
-      ensureCall(g);
       break;
     }
+    case "ready":   // 친구 게임이 준비됨(또는 다시 연결됨/기록이 끊겨 다시 요청): have = 친구가 이미 돌린 프레임 수
+      if (g.cid) syncGuest(g, Math.max(0, msg.have | 0), (msg.seed >>> 0) || 0);
+      break;
     case "in":
-      if (g.slot > 0 && S.slots[g.slot] === g) { g.lastIn = Date.now(); applyMask(g.slot, (msg.m | 0) & 0xff); }
+      if (g.slot > 0 && S.slots[g.slot] === g) { g.lastIn = Date.now(); S.masks[g.slot] = (msg.m | 0) & 0xff; S.latch[g.slot] |= S.masks[g.slot]; }
       break;
     case "ping":
       send(g, { t: "pong", ts: msg.ts });
       break;
-    case "video":
-      ensureCall(g, true);
+    case "desync":
+      console.warn(`${g.name} 님 화면이 어긋남(프레임 ${msg.f})`);
       break;
   }
 }
 
 function clearSlot(i) {
-  applyMask(i, 0);
+  S.masks[i] = 0;
   S.slots[i] = null;
   S.autoNone[i] = true;
 }
@@ -374,7 +258,6 @@ function onGuestGone(g) {
     if (!g.replaced && g.cid) S.reserved.set(g.cid, { slot: g.slot, until: Date.now() + 60_000 });
     if (!g.replaced) toast(`${g.name} 님(${g.slot + 1}P) 연결이 끊겼어요. 60초 동안 자리를 맡아 둡니다`);
   }
-  if (g.call) { try { g.call.close(); } catch { /* 무시 */ } g.call = null; }
   if (g.conn && S.spectators.get(g.conn.peer) === g) S.spectators.delete(g.conn.peer);
   pushRoster();
 }
@@ -407,7 +290,7 @@ setInterval(() => {
   const now = Date.now();
   for (let i = 1; i < 4; i++) {
     const g = S.slots[i];
-    if (g && S.masks[i] && now - g.lastIn > INPUT_TIMEOUT) applyMask(i, 0);
+    if (g && S.masks[i] && now - g.lastIn > INPUT_TIMEOUT) S.masks[i] = 0;
   }
 }, 300);
 
@@ -421,7 +304,12 @@ $("startBtn").addEventListener("click", () => {
   WakeLock.init();
   // 소리 허용을 위해 사용자 동작 안에서 빈 소리를 한 번 낸다
   try { const c = new (window.AudioContext || window.webkitAudioContext)(); c.resume(); setTimeout(() => c.close(), 500); } catch { /* 무시 */ }
-  loadGame();
+  Game.load({
+    canvas: $("canvas"),
+    onStatus: t => { $("loading").textContent = t; },
+    onError: t => { $("loading").textContent = t; },
+    onReady: startGame,
+  });
   openRoom();
   openSheet("inviteSheet");
 });
@@ -431,31 +319,25 @@ $("fsBtn").addEventListener("click", toggleFullscreen);
 $("muteBtn").addEventListener("click", () => {
   S.muted = !S.muted;
   localStorage.setItem("smwko.hostMuted", S.muted ? "1" : "0");
-  AudioTap.setHostMuted(S.muted);
+  SoundGate.setMuted(S.muted);
   $("muteBtn").textContent = S.muted ? "🔇" : "🔊";
-  toast(S.muted ? "이 휴대폰 소리 끔(친구에게는 들림)" : "이 휴대폰 소리 켬");
+  toast(S.muted ? "이 휴대폰 소리 끔" : "이 휴대폰 소리 켬");
 });
 $("vibeChk").checked = Vibe.get();
 $("vibeChk").addEventListener("change", () => { Vibe.set($("vibeChk").checked); Vibe.buzz(30); });
-$("qualitySel").value = S.quality;
-$("qualitySel").addEventListener("change", () => {
-  S.quality = $("qualitySel").value;
-  localStorage.setItem("smwko.quality", S.quality);
-  for (const g of allGuests()) if (g.call) tuneSender(g.call);
-});
 $("leaveBtn").addEventListener("click", () => {
   if (!confirm("방을 닫을까요? 친구들 연결도 끊깁니다.")) return;
   sessionStorage.removeItem("smwko.roomCode");
   try { S.peer && S.peer.destroy(); } catch { /* 무시 */ }
   location.href = "index.html";
 });
-AudioTap.setHostMuted(S.muted);
+SoundGate.setMuted(S.muted);
 $("muteBtn").textContent = S.muted ? "🔇" : "🔊";
 
-// 방장 1P 터치 패드(PC 키보드는 게임이 직접 받으므로 패드 쪽 키보드 처리는 끔)
-const hostPad = createPad({ root: $("pad"), keyboard: false, onChange: m => applyMask(0, m) });
+// 방장 1P 터치 패드(블루투스 게임패드·PC 키보드 포함). 게임은 실제 키보드를 직접 받지 않는다(모든 입력이 기록을 거침).
+const hostPad = createPad({ root: $("pad"), keyboard: true, onChange: m => { hostPadMask = m; hostLatch |= m; } });
 pushRoster();
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && allGuests().length) console.warn("방장 화면이 가려지면 게임이 멈춥니다");
+  if (document.hidden && allGuests().length) console.warn("방장 화면이 가려지면 모두의 게임이 멈춥니다");
 });

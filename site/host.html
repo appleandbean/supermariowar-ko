@@ -13,7 +13,7 @@
     <button class="tb-btn" id="inviteBtn" type="button">방 <b id="roomCode">····</b></button>
     <div class="roster" id="roster"></div>
     <span class="net" id="net">준비 중</span>
-    <button class="tb-btn" id="muteBtn" type="button" title="이 휴대폰 소리">🔊</button>
+    <button class="tb-btn" id="muteBtn" type="button" title="소리">🔊</button>
     <button class="tb-btn" id="fsBtn" type="button" title="전체 화면">⛶</button>
     <button class="tb-btn" id="menuBtn" type="button" title="메뉴">☰</button>
   </header>
@@ -27,9 +27,9 @@
 <div class="sheet" id="startSheet">
   <div class="sheet-card center">
     <h2>슈퍼 마리오 워</h2>
-    <p class="hint">이 휴대폰이 <b>방장(1P)</b>이 됩니다. 친구들은 방 코드나 QR로 들어와 2P·3P·4P가 됩니다.</p>
+    <p class="hint">이 휴대폰이 <b>방장(1P)</b>이 됩니다. 친구들은 방 코드나 QR로 들어와 2P·3P·4P가 됩니다.<br>모든 휴대폰이 게임을 직접 돌리고 버튼 입력만 주고받아 반응이 빠릅니다.</p>
     <button class="btn primary big" id="startBtn" type="button">게임 켜기</button>
-    <p class="hint small">처음에는 게임 파일(약 50MB)을 받습니다. Wi‑Fi를 권장합니다.</p>
+    <p class="hint small">처음에는 게임 파일(약 50MB)을 받습니다(친구 휴대폰도 같음). Wi‑Fi를 권장합니다.<br>메뉴 조작은 방장(1P)이 합니다. 이 화면을 끄거나 다른 앱으로 가면 모두의 게임이 멈춥니다.</p>
   </div>
 </div>
 
@@ -48,13 +48,6 @@
     <h2>메뉴</h2>
     <label class="switch-row">진동 <input type="checkbox" id="vibeChk"></label>
     <p class="hint small">🎮 블루투스 게임패드: 휴대폰 블루투스 설정에서 패드를 연결한 뒤 이 화면에서 아무 버튼이나 누르세요. 터치 버튼이 접히고 화면이 커집니다(상단 🎮로 다시 펼침).<br>아래 버튼=점프·확인, 왼쪽 버튼·어깨=달리기·취소, 위·오른쪽 버튼=아이템, Start=시작·일시정지, 십자키·왼쪽 스틱=이동</p>
-    <div class="field">화질(친구 화면)
-      <select id="qualitySel">
-        <option value="low">낮음(느린 연결)</option>
-        <option value="mid" selected>보통</option>
-        <option value="high">높음</option>
-      </select>
-    </div>
     <p class="hint small">조작: 십자키 이동 · 점프(메뉴에서는 확인) · 달리기(취소, 아이템 던지기) · 아이템 사용 · 시작(일시정지).<br>위쪽 십자키도 점프입니다.</p>
     <button class="btn warn" type="button" id="leaveBtn">방 닫고 나가기</button>
     <button class="btn" type="button" data-close>닫기</button>
@@ -65,6 +58,7 @@
 <script src="vendor/qrcode.js"></script>
 <script src="js/turn.js"></script>
 <script src="js/common.js"></script>
+<script src="js/game.js"></script>
 <script src="js/pad.js"></script>
 <script src="js/host.js"></script>
 </body>

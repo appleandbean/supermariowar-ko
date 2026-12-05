@@ -1,22 +1,129 @@
-// 참가자 화면: 방장 휴대폰에 연결해 게임 화면·소리를 받고, 터치 패드 입력을 보낸다. 끊기면 자동으로 다시 연결.
+// 참가자 화면: 이 휴대폰도 같은 게임을 직접 돌린다(각자 실행). 방장에게 내 버튼 입력을 보내고,
+// 방장이 보내는 프레임별 입력 기록대로 게임을 진행한다. 끊기면 자동으로 다시 연결하고, 놓친 프레임부터 이어 받는다.
 "use strict";
 
-const J = { code: "", name: "", peer: null, conn: null, seat: null, mask: 0, leaving: false, retry: 0, lastPong: 0, route: "", attempt: 0, lastVideoAsk: 0 };
+const J = { code: "", name: "", peer: null, conn: null, seat: null, mask: 0, leaving: false, retry: 0, lastPong: 0, route: "", attempt: 0,
+  queue: [], qh: 0,   // 받았지만 아직 돌리지 않은 프레임 입력(Game.frame 번부터 차례대로). qh = 읽을 위치(큰 배열에서 shift가 느려서)
+  cmds: new Map(),    // 프레임 → [[slot, control], …] 자리 설정
+  hashes: new Map(),  // 프레임 → 방장 상태 요약
+  catching: false, asked: 0, desynced: false };
+const AUTO_KEY = "smwko.autojoin";
+const qlen = () => J.queue.length - J.qh;
 
 function setNet(text, kind) { const n = $("net"); n.textContent = text; n.className = "net " + (kind || ""); }
 function showLoading(t) { const l = $("loading"); l.textContent = t; l.classList.toggle("hidden", !t); }
 
-function start(code, name) {
+function start(code, name, auto = false) {
   J.code = code; J.name = name;
   localStorage.setItem("smwko.name", name);
   history.replaceState(null, "", "#" + code);
   $("entry").classList.add("hidden");
   $("app").classList.remove("hidden");
   document.body.classList.add("playing");
-  enterFullscreen();
+  if (!auto) enterFullscreen();
   WakeLock.init();
   connect();
+  loadGame();
 }
+
+// ───── 게임(각자 실행) ─────
+function loadGame() {
+  Game.load({
+    canvas: $("canvas"),
+    onStatus: t => { if (isConnected()) showLoading(t); },
+    onError: t => showLoading(t),
+    onReady: () => { showLoading(isConnected() ? "방장 게임에 맞추는 중…" : "방장에게 연결하는 중…"); sendReady(); },
+  });
+}
+
+// 방장에게 "여기까지 돌렸으니 그다음부터 보내 달라"고 알린다(처음·다시 연결·기록이 끊겼을 때)
+function sendReady() {
+  if (!Game.ready || !isConnected() || J.seat === null) return;
+  J.queue = []; J.qh = 0; J.cmds.clear(); J.hashes.clear();
+  J.asked = Date.now();
+  try { J.conn.send({ t: "ready", have: Game.started ? Game.frame : 0, seed: Game.started ? Game.seed : 0 }); } catch { /* 무시 */ }
+}
+
+// 처음부터 다시 맞추기: 페이지를 새로 불러와 같은 방에 자동으로 다시 들어간다
+function rejoin(why) {
+  if (J.desynced) return;
+  J.desynced = true;
+  // 같은 이유로 계속 되풀이되면(2분 안에 3번) 멈추고 알린다
+  let recent = [];
+  try { recent = JSON.parse(sessionStorage.getItem("smwko.rejoins") || "[]").filter(t => Date.now() - t < 120000); } catch { /* 무시 */ }
+  if (recent.length >= 3) {
+    showLoading(why + " 여러 번 다시 맞춰도 계속 어긋나요. 방장과 이 휴대폰 모두 페이지를 새로 열어 주세요.");
+    try { sessionStorage.removeItem("smwko.rejoins"); } catch { /* 무시 */ }
+    return;
+  }
+  try { recent.push(Date.now()); sessionStorage.setItem("smwko.rejoins", JSON.stringify(recent)); } catch { /* 무시 */ }
+  showLoading(why + " 다시 맞추는 중…");
+  try { sessionStorage.setItem(AUTO_KEY, J.code); } catch { /* 무시 */ }
+  setTimeout(() => location.reload(), 800);
+}
+
+function onLs(msg) {
+  const seed = msg.seed >>> 0, from = msg.from | 0;
+  if (!Game.started) {
+    if (from !== 0) return sendReady();
+    Game.start(seed);
+  } else if (seed !== Game.seed) {
+    return rejoin("방장이 게임을 새로 켰어요.");
+  } else if (from > Game.frame + qlen()) {
+    return sendReady();                                 // 이 휴대폰이 아직 돌리지 않은 곳부터라면 다시 요청
+  }
+  J.asked = 0;   // 같은 판이면 겹치는 부분은 onFrames가 건너뛴다(재요청 응답이 두 번 와도 안전)
+}
+
+function onFrames(msg) {
+  if (!Game.started || J.asked && msg.f > Game.frame + qlen()) return;  // 다시 요청한 기록을 기다리는 중
+  const m = Array.isArray(msg.m) ? msg.m : [];
+  const next = Game.frame + qlen();
+  if (msg.f > next) return sendReady();               // 중간이 빠짐 → 이어 받기 요청
+  const end = msg.f + m.length;
+  if (end <= next) return;                            // 이미 받은 부분(겹친 응답)
+  // 새로 붙는 프레임(next 이상)의 명령·요약만 받는다 → 같은 기록이 두 번 와도 명령이 두 번 쌓이지 않음
+  for (const c of msg.c || []) { if (c[0] >= next && c[0] < end) { const a = J.cmds.get(c[0]) || []; a.push([c[1], c[2]]); J.cmds.set(c[0], a); } }
+  for (const h of msg.h || []) if (h[0] > next && h[0] <= end) J.hashes.set(h[0], h[1] >>> 0);
+  for (let i = next - msg.f; i < m.length; i++) J.queue.push(m[i] >>> 0);
+}
+
+function runFrame(present) {
+  const f = Game.frame;
+  const cs = J.cmds.get(f);
+  if (cs) { for (const [slot, ctl] of cs) Game.setPlayer(slot, ctl); J.cmds.delete(f); }
+  Game.step(J.queue[J.qh++], present);
+  if (J.qh > 4096 && J.qh * 2 > qlen()) { J.queue = J.queue.slice(J.qh); J.qh = 0; }
+  const want = J.hashes.get(Game.frame);
+  if (want !== undefined) {
+    J.hashes.delete(Game.frame);
+    const got = Game.hash();
+    if (got !== want) {
+      console.warn("상태 어긋남", Game.frame, got, want);
+      try { J.conn && J.conn.send({ t: "desync", f: Game.frame }); } catch { /* 무시 */ }
+      rejoin("방장 화면과 어긋났어요.");
+    }
+  }
+}
+
+// 받은 프레임을 돌린다: 평소에는 한 번에 몇 프레임(화면은 마지막만), 많이 밀렸으면 소리를 끄고 빠르게 따라잡는다
+function guestLoop() {
+  requestAnimationFrame(guestLoop);
+  if (!Game.started || J.desynced || !qlen()) return;
+  if (!J.catching && qlen() > 45) { J.catching = true; SoundGate.setCatchup(true); }
+  if (J.catching) {
+    const t0 = performance.now();
+    while (qlen() > 1 && performance.now() - t0 < 30) runFrame(false);
+    runFrame(true);
+    if (qlen() <= 2) { J.catching = false; SoundGate.setCatchup(false); showLoading(""); }
+    else showLoading(`방장 게임 따라잡는 중… ${qlen()}프레임 남음`);
+    return;
+  }
+  const n = Math.min(qlen(), 4);
+  for (let i = 0; i < n; i++) runFrame(i === n - 1);
+  if (!$("loading").classList.contains("hidden") && isConnected()) showLoading("");
+}
+requestAnimationFrame(guestLoop);
 
 // ───── 연결 ─────
 // 시도마다 번호(J.attempt)를 붙이고, 지금 시도의 이벤트만 처리한다(이전 시도·이전 Peer의 늦은 이벤트는 무시).
@@ -85,32 +192,11 @@ async function connect() {
       if (mine() && J.conn === conn && !conn.open) failAttempt(my, "방장에게 연결하지 못했어요.");
     });
   });
-  peer.on("call", call => {
-    if (!mine()) { try { call.close(); } catch { /* 무시 */ } return; }
-    call.answer();
-    // 영상과 소리는 따로 묶여 온다(splitAvSync: 소리가 영상 지연에 끌려가지 않게) → 받은 트랙을 한 스트림에 모아 재생
-    const ms = new MediaStream();
-    const addTrack = t => {
-      if (!t || ms.getTracks().includes(t)) return;
-      for (const old of ms.getTracks().filter(x => x.kind === t.kind)) ms.removeTrack(old);
-      ms.addTrack(t);
-      const v = $("video");
-      if (v.srcObject !== ms) v.srcObject = ms;
-      v.play().catch(() => {});
-      if (t.kind === "video") showLoading("");
-    };
-    const pc = call.peerConnection;
-    if (pc) pc.addEventListener("track", e => addTrack(e.track));
-    call.on("stream", stream => stream.getTracks().forEach(addTrack));
-    call.on("error", e => { console.warn("화면 수신 오류", e); J.lastVideoAsk = 0; });
-  });
+  peer.on("call", call => { try { call.close(); } catch { /* 무시 */ } });  // 영상은 쓰지 않는다
   peer.on("error", err => {
     console.warn("Peer 오류", err.type, err);
     if (!mine()) return;                                  // 이전 시도의 늦은 오류
-    if (isConnected()) {                                  // 조작 연결이 살아 있으면 어떤 오류도 연결을 부수지 않는다
-      if (err.type === "webrtc") J.lastVideoAsk = 0;      // 영상 협상 실패 → 곧 방장에게 다시 걸어 달라고 한다
-      return;
-    }
+    if (isConnected()) return;                            // 조작 연결이 살아 있으면 어떤 오류도 연결을 부수지 않는다
     if (err.type === "peer-unavailable") return failAttempt(my, "방이 없어요. 방장 화면의 방 코드를 확인하세요.");
     if (SIGNAL_ERRORS.includes(err.type)) return;         // 중개 서버만 끊김 → 아래 재접속과 제한 시간에 맡긴다
     failAttempt(my, `연결 오류(${err.type}).`);
@@ -154,23 +240,22 @@ function reconnectLater() {
   reconnectTimer = setTimeout(() => { reconnectTimer = 0; connect(); }, wait);
 }
 
-// 연결 감시: 방장 응답이 끊기면 다시 연결, 화면이 안 오면 방장에게 다시 걸어 달라고 한다
+// 연결 감시: 방장 응답이 끊기면 다시 연결, 기록 요청에 답이 없으면 다시 요청
 setInterval(() => {
   if (J.leaving || !isConnected()) return;
   if (Date.now() - J.lastPong > PONG_TIMEOUT) return failAttempt(J.attempt, "방장 응답이 없어요(방장 화면이 꺼졌을 수 있어요).");
-  const v = $("video");
-  const hasVideo = v.srcObject && v.srcObject.getVideoTracks().some(t => t.readyState === "live") && v.videoWidth > 0;
-  if (J.seat !== null && !hasVideo && Date.now() - J.lastVideoAsk > 12000) {
-    J.lastVideoAsk = Date.now();
-    try { J.conn.send({ t: "video" }); } catch { /* 무시 */ }
-  }
+  if (J.asked && Date.now() - J.asked > 10000) sendReady();
 }, 2000);
 
 function onHostMessage(msg) {
   if (!msg || typeof msg !== "object") return;
+  J.lastPong = Date.now();   // 긴 기록을 받는 동안 pong이 뒤로 밀려도 끊긴 것으로 보지 않는다
+  if (msg.t === "ls") return onLs(msg);
+  if (msg.t === "fr") return onFrames(msg);
   if (msg.t === "seat") {
     J.seat = msg.slot;
-    J.lastVideoAsk = Date.now();   // 방장이 지금 화면을 걸고 있으니 12초 기다린 뒤에만 다시 요청
+    if (Game.ready) { showLoading("방장 게임에 맞추는 중…"); sendReady(); }
+    else showLoading("게임 파일 받는 중…");
     const b = $("seatBadge");
     if (msg.slot >= 0) {
       b.textContent = `${msg.slot + 1}P`;
@@ -219,14 +304,13 @@ document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click
 $("menuBtn").addEventListener("click", () => $("menuSheet").classList.remove("hidden"));
 $("fsBtn").addEventListener("click", toggleFullscreen);
 $("soundBtn").addEventListener("click", () => {
-  const v = $("video");
-  v.muted = !v.muted;
-  v.play().catch(() => {});
-  $("soundBtn").textContent = v.muted ? "🔇" : "🔊";
+  SoundGate.setMuted(!SoundGate.muted);
+  SoundGate.resume();
+  $("soundBtn").textContent = SoundGate.muted ? "🔇" : "🔊";
 });
-$("videoBtn").addEventListener("click", () => {
-  try { J.conn && J.conn.send({ t: "video" }); } catch { /* 무시 */ }
+$("resyncBtn").addEventListener("click", () => {
   $("menuSheet").classList.add("hidden");
+  rejoin("요청에 따라");
 });
 $("leaveBtn").addEventListener("click", () => {
   J.leaving = true;
@@ -236,12 +320,6 @@ $("leaveBtn").addEventListener("click", () => {
 $("vibeChk").checked = Vibe.get();
 $("vibeChk").addEventListener("change", () => { Vibe.set($("vibeChk").checked); Vibe.buzz(30); });
 
-// 첫 화면에서 처음 만지면 소리를 켠다(휴대폰은 사용자 동작이 있어야 소리를 낼 수 있음)
-window.addEventListener("pointerdown", function once() {
-  const v = $("video");
-  if (v.srcObject && v.muted) { v.muted = false; v.play().catch(() => {}); $("soundBtn").textContent = "🔊"; }
-  if (!v.muted) window.removeEventListener("pointerdown", once, true);
-}, true);
 
 // 시작: 주소의 #코드가 있으면 이름만 받고 바로
 $("nameInput").value = localStorage.getItem("smwko.name") || "";
@@ -251,5 +329,13 @@ $("joinForm").addEventListener("submit", e => {
   e.preventDefault();
   const code = normalizeCode($("codeInput").value);
   if (code.length < 4) { toast("방 코드 4글자를 넣어 주세요"); return; }
+  // 소리 허용을 위해 사용자 동작 안에서 빈 소리를 한 번 낸다
+  try { const c = new (window.AudioContext || window.webkitAudioContext)(); c.resume(); setTimeout(() => c.close(), 500); } catch { /* 무시 */ }
   start(code, ($("nameInput").value || "친구").trim().slice(0, 12));
 });
+// 어긋나서 새로 불러온 경우: 같은 방에 바로 다시 들어간다
+(() => {
+  let auto = null;
+  try { auto = sessionStorage.getItem(AUTO_KEY); sessionStorage.removeItem(AUTO_KEY); } catch { /* 무시 */ }
+  if (auto && preset === auto && $("nameInput").value) start(auto, $("nameInput").value.trim().slice(0, 12), true);
+})();
