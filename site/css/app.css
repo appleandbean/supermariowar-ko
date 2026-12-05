@@ -122,3 +122,11 @@ button, input, select { font: inherit; color: inherit; }
   .pad-dpad { --dp: min(26vw, 52vh, 200px); }
   .pad-buttons { --bt: min(28vw, 56vh, 220px); }
 }
+
+/* ───── 게임패드 모드: 터치 버튼을 접고 화면을 크게(상단 🎮로 전환) ───── */
+.tb-btn.on { border-color: var(--cyan); color: var(--cyan); }
+body.gp-mode .play { grid-template-columns: 1fr; grid-template-rows: var(--tb) 1fr; grid-template-areas: "tb" "stage"; }
+body.gp-mode .pad-left, body.gp-mode .pad-right, body.gp-mode .pad-sys { display: none; }
+body.gp-mode #stage { height: 100%; background: #000; }
+body.gp-mode #stage canvas:not(.boot), body.gp-mode #stage video {
+  width: min(100%, calc((100dvh - var(--tb) - var(--sat) - var(--sab)) * 4 / 3)); height: auto; max-width: none; max-height: none; }

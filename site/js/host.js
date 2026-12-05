@@ -206,14 +206,22 @@ function ensureCall(g, force = false) {
   const t0 = performance.now();
   const watch = setInterval(() => {
     const st = call.peerConnection && call.peerConnection.connectionState;
-    if (st === "connected") { clearInterval(watch); tuneSender(call); return; }
-    if (g.gone || g.call !== call || st === "failed" || st === "closed" || performance.now() - t0 > 20000) {
+    if (st === "connected") { clearInterval(watch); g.callRetry = 0; tuneSender(call); return; }
+    // 휴대폰 데이터망은 중계 경로를 찾는 데 오래 걸린다 → 40초까지 기다린다
+    if (g.gone || g.call !== call || st === "failed" || st === "closed" || performance.now() - t0 > 40000) {
       clearInterval(watch);
-      if (g.call === call && st !== "connected") { g.call = null; try { call.close(); } catch { /* 무시 */ } }
+      if (g.call === call && st !== "connected") { g.call = null; try { call.close(); } catch { /* 무시 */ } recallLater(g); }
     }
   }, 300);
-  call.on("close", () => { if (g.call === call) g.call = null; });
+  call.on("close", () => { if (g.call === call) { g.call = null; recallLater(g); } });
   call.on("error", e => console.warn("화면 송출 오류", e));
+}
+
+// 화면 통화가 실패·종료되면 조작 연결이 살아 있는 동안 잠시 뒤 다시 건다(간격은 점점 늘림)
+function recallLater(g) {
+  if (g.gone || !g.connected || g.recallTimer) return;
+  const wait = Math.min(3000 * Math.pow(1.6, g.callRetry = (g.callRetry || 0) + 1), 20000);
+  g.recallTimer = setTimeout(() => { g.recallTimer = 0; if (!g.gone && g.connected && !(g.call && g.call.open)) ensureCall(g, true); }, wait);
 }
 
 // ───────── 4. 방(P2P) ─────────
@@ -230,7 +238,9 @@ function openRoom() {
     setNet("연결 중…", "wait");
     const peer = new Peer(PEER_PREFIX + code, await peerOptions());
     S.peer = peer;
+    let opened = false;
     peer.on("open", () => {
+      opened = true;
       sessionStorage.setItem("smwko.roomCode", code);
       $("roomCode").textContent = code;
       $("inviteCode").textContent = code;
@@ -238,13 +248,39 @@ function openRoom() {
       setNet("방 열림", "ok");
     });
     peer.on("connection", onGuestConnection);
+    if (!window.SMW_TURN_OK) {
+      const refresh = setInterval(async () => {
+        if (S.peer !== peer || peer.destroyed) return clearInterval(refresh);
+        const servers = await turnServers();
+        if (window.SMW_TURN_OK && peer.options && peer.options.config) {
+          peer.options.config.iceServers = STUN_SERVERS.concat(servers);
+          clearInterval(refresh);
+        }
+      }, 30000);
+    }
+    // 중개 서버 재접속 예약은 하나만 둔다(disconnected와 unavailable-id가 겹쳐도 reconnect를 두 번 부르지 않게)
+    let rcTimer = 0;
+    const scheduleReconnect = (delay, replace = false) => {
+      if (rcTimer && !replace) return;
+      clearTimeout(rcTimer);
+      rcTimer = setTimeout(() => {
+        rcTimer = 0;
+        if (S.peer !== peer || peer.destroyed || !peer.disconnected) return;
+        try { peer.reconnect(); } catch (e) { console.warn("중개 서버 재접속 실패", e); scheduleReconnect(5000); }
+      }, delay);
+    };
     peer.on("disconnected", () => {
       setNet("중개 서버 재연결 중…", "wait");
-      setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1500);
+      scheduleReconnect(1500);
     });
     peer.on("error", err => {
       console.warn("Peer 오류", err.type, err);
-      if (err.type === "unavailable-id") {
+      if (err.type === "unavailable-id" && opened) {
+        // 중개 서버에 다시 붙는 중: 서버가 예전 연결을 아직 기억하는 것뿐이다.
+        // 방을 새로 만들면 친구들이 모두 끊기고 방 코드까지 바뀌므로, 같은 방으로 조금 뒤 다시 붙는다.
+        setNet("중개 서버 재연결 중…", "wait");
+        scheduleReconnect(4000, true);
+      } else if (err.type === "unavailable-id") {
         peer.destroy();
         if (retries-- > 0) { setTimeout(tryOpen, 2000); return; }
         code = randomCode();
@@ -261,7 +297,8 @@ function openRoom() {
 function onGuestConnection(conn) {
   const g = { conn, call: null, name: "친구", cid: null, connected: false, gone: false, slot: -1, lastIn: 0 };
   conn.on("open", () => { g.connected = true; });
-  setTimeout(() => { if (!g.cid && !g.gone) { try { conn.close(); } catch { /* 무시 */ } onGuestGone(g); } }, 16000);
+  // 휴대폰 데이터망은 연결에 시간이 걸린다(참가자는 40초까지 기다림)
+  setTimeout(() => { if (!g.cid && !g.gone) { try { conn.close(); } catch { /* 무시 */ } onGuestGone(g); } }, 45000);
   conn.on("data", msg => onGuestMessage(g, msg));
   conn.on("close", () => onGuestGone(g));
   conn.on("error", () => onGuestGone(g));

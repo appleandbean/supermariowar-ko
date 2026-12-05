@@ -1,5 +1,5 @@
 // 휴대폰 터치 패드(Z-Arcade pad.js 를 슈퍼 마리오 워에 맞게 줄임)
-// 8방향 십자키 + 점프·달리기·아이템 + 시작. 여러 손가락, 버튼 사이 미끄러지기, 진동, 게임패드, (선택) PC 키보드.
+// 8방향 십자키 + 점프·달리기·아이템 + 시작. 여러 손가락, 버튼 사이 미끄러지기, 진동, 블루투스 게임패드, (선택) PC 키보드.
 "use strict";
 
 const SMW_BUTTONS = [
@@ -155,27 +155,66 @@ function createPad({ root, keyboard = true, onChange }) {
   const kd = onKey(true), ku = onKey(false);
   if (keyboard) { window.addEventListener("keydown", kd); window.addEventListener("keyup", ku); }
 
-  // 블루투스·USB 게임패드: 0 아래=점프, 2 왼쪽=달리기, 1 오른쪽·3 위=아이템, 9 Start, 12~15 십자키, 왼쪽 스틱
-  const GP_MAP = { 0: 1 << PB.A, 2: 1 << PB.B, 1: 1 << PB.X, 3: 1 << PB.X, 9: 1 << PB.START, 8: 1 << PB.START,
+  // ───── 블루투스·USB 게임패드(모바일 포팅 기본 기능) ─────
+  // 표준 배치(standard): 0 아래(A/×)=점프, 2 왼쪽(X/□)=달리기, 1 오른쪽(B/○)·3 위(Y/△)=아이템,
+  // 4~7 어깨·트리거=달리기, 8 Select·9 Start=시작, 12~15 십자키, 왼쪽 스틱.
+  // 비표준 배치(안드로이드 일부 패드): 버튼 0~3은 같게 보고, 십자키는 축 6·7 또는 '모자 스위치' 축(9)에서 읽는다.
+  const GP_MAP = { 0: 1 << PB.A, 2: 1 << PB.B, 1: 1 << PB.X, 3: 1 << PB.X,
+    4: 1 << PB.B, 5: 1 << PB.B, 6: 1 << PB.B, 7: 1 << PB.B, 8: 1 << PB.START, 9: 1 << PB.START,
     12: 1 << PB.UP, 13: 1 << PB.DOWN, 14: 1 << PB.LEFT, 15: 1 << PB.RIGHT };
-  let gpRaf = 0;
+  const DEAD = 0.5;
+  const axisDir = (x, y) => (x < -DEAD ? 1 << PB.LEFT : x > DEAD ? 1 << PB.RIGHT : 0) | (y < -DEAD ? 1 << PB.UP : y > DEAD ? 1 << PB.DOWN : 0);
+  function hatDir(v) {   // 모자 스위치: -1(위)부터 시계 방향으로 1/7씩, 쉬면 1보다 큰 값
+    if (v === undefined || v < -1.05 || v > 1.05) return 0;
+    const i = Math.round((v + 1) * 3.5) % 8;
+    return [1 << PB.UP, (1 << PB.UP) | (1 << PB.RIGHT), 1 << PB.RIGHT, (1 << PB.RIGHT) | (1 << PB.DOWN),
+      1 << PB.DOWN, (1 << PB.DOWN) | (1 << PB.LEFT), 1 << PB.LEFT, (1 << PB.LEFT) | (1 << PB.UP)][i];
+  }
+  function readPad(gp) {
+    let m = 0;
+    const btns = gp.mapping === "standard" ? gp.buttons : gp.buttons.slice(0, 12);  // 비표준이면 12번 이후는 기종마다 달라 읽지 않는다
+    btns.forEach((b, i) => { if (GP_MAP[i] && b && (b.pressed || b.value > 0.5)) m |= GP_MAP[i]; });
+    m |= axisDir(gp.axes[0] || 0, gp.axes[1] || 0);
+    if (gp.mapping !== "standard") {
+      if (gp.axes.length > 7) m |= axisDir(gp.axes[6] || 0, gp.axes[7] || 0);
+      if (gp.axes.length > 9) m |= hatDir(gp.axes[9]);
+    }
+    return m;
+  }
+  // 게임패드를 쓰면 터치 버튼을 접고 화면을 크게(상단 🎮 버튼으로 다시 펼침)
+  const gpBtn = document.createElement("button");
+  gpBtn.type = "button"; gpBtn.className = "tb-btn hidden"; gpBtn.id = "gpBtn"; gpBtn.textContent = "🎮";
+  gpBtn.title = "터치 버튼 보이기/숨기기";
+  const tb = document.querySelector(".tb");
+  if (tb) tb.insertBefore(gpBtn, document.getElementById("menuBtn"));
+  let gpModeAuto = true;
+  const setGpMode = on => { document.body.classList.toggle("gp-mode", on); gpBtn.classList.toggle("on", on); };
+  gpBtn.addEventListener("click", () => { gpModeAuto = false; setGpMode(!document.body.classList.contains("gp-mode")); });
+
+  let gpRaf = 0, gpSeen = new Set();
   function pollGamepads() {
     gpRaf = 0;
     let m = 0, any = false;
     for (const gp of (navigator.getGamepads ? navigator.getGamepads() : [])) {
       if (!gp || !gp.connected) continue;
       any = true;
-      gp.buttons.forEach((b, i) => { if (GP_MAP[i] && b && (b.pressed || b.value > 0.5)) m |= GP_MAP[i]; });
-      const x = gp.axes[0] || 0, y = gp.axes[1] || 0;
-      if (x < -0.5) m |= 1 << PB.LEFT; else if (x > 0.5) m |= 1 << PB.RIGHT;
-      if (y < -0.5) m |= 1 << PB.UP; else if (y > 0.5) m |= 1 << PB.DOWN;
+      const pm = readPad(gp);
+      if (pm && !gpSeen.has(gp.index)) {   // 처음 누른 패드: 알림 + 터치 버튼 접기
+        gpSeen.add(gp.index);
+        toast(`🎮 게임패드 연결됨: ${String(gp.id).replace(/\s*\(.*$/, "").slice(0, 40) || "패드"}`);
+        if (gpModeAuto) setGpMode(true);
+      }
+      m |= pm;
     }
+    gpBtn.classList.toggle("hidden", !any);
+    if (!any && document.body.classList.contains("gp-mode")) setGpMode(false);
     if (m !== gpMask) { gpMask = m; recompute(); }
     if (any) gpRaf = requestAnimationFrame(pollGamepads);
   }
   const startPoll = () => { if (!gpRaf) gpRaf = requestAnimationFrame(pollGamepads); };
-  window.addEventListener("gamepadconnected", () => { toast("🎮 게임패드 연결됨"); startPoll(); });
-  window.addEventListener("gamepaddisconnected", startPoll);
+  window.addEventListener("gamepadconnected", startPoll);
+  window.addEventListener("gamepaddisconnected", e => { gpSeen.delete(e.gamepad.index); toast("🎮 게임패드 연결이 끊겼어요"); startPoll(); });
+  startPoll();   // 이미 연결된 패드(브라우저는 버튼을 한 번 눌러야 보여 준다)
 
   const blur = () => { keyMask = 0; gpMask = 0; pointers.clear(); dpadPointer = null; releaseDpad(); recompute(); };
   window.addEventListener("blur", blur);

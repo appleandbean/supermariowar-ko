@@ -37,32 +37,39 @@ function normalizeIce(list) {
   return out;
 }
 
+// TURN 항목이 실제로 쓸 수 있는지: turn(s): 주소 + 사용자명 + 비밀번호가 모두 있어야 한다
+const usableTurn = s => [].concat(s.urls).some(u => /^turns?:/i.test(u)) && !!s.username && !!s.credential;
+
 async function turnServers() {
   if (iceCache && iceCache.until > Date.now()) return iceCache.servers;
-  let servers = normalizeIce(window.SMW_TURN);
-  let fetched = true;
+  let servers = normalizeIce(window.SMW_TURN).filter(s => !/^turns?:/i.test([].concat(s.urls)[0]) || usableTurn(s));
   const url = window.SMW_TURN_URL;
   if (url) {
-    fetched = false;
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 5000);
+    const timer = setTimeout(() => ctl.abort(), 8000);
     try {
       const r = await fetch(url, { signal: ctl.signal, cache: "no-store" });
       if (r.ok) {
         const j = await r.json();
-        servers = servers.concat(normalizeIce(j && j.iceServers !== undefined ? j.iceServers : j));
-        fetched = true;
+        const got = normalizeIce(j && j.iceServers !== undefined ? j.iceServers : j);
+        servers = servers.concat(got.filter(s => !/^turns?:/i.test([].concat(s.urls)[0]) || usableTurn(s)));
       }
     } catch (e) { console.warn("TURN 설정을 받지 못함", e); }
     clearTimeout(timer);
   }
-  iceCache = { servers, until: Date.now() + (fetched ? 30 * 60e3 : 60e3) };
+  // 쓸 수 있는 TURN이 있을 때만 기억한다(없으면 다음 연결 시도 때 다시 받는다: 중계 없이는 휴대폰 데이터망에서 연결이 안 됨)
+  const ok = servers.some(usableTurn);
+  iceCache = ok ? { servers, until: Date.now() + 30 * 60e3 } : null;
+  window.SMW_TURN_OK = ok;
   return servers;
 }
 
 async function peerOptions() {
   const servers = await turnServers();
-  return { debug: 1, config: { iceServers: STUN_SERVERS.concat(servers), sdpSemantics: "unified-plan" } };
+  const config = { iceServers: STUN_SERVERS.concat(servers), sdpSemantics: "unified-plan" };
+  // 시험용: 주소에 ?relay=1 → 직접 연결을 막고 중계(TURN)만 쓴다(휴대폰 데이터망 흉내)
+  if (/[?&]relay=1/.test(location.search)) config.iceTransportPolicy = "relay";
+  return { debug: 1, config };
 }
 
 function randomCode(n = 4) {
